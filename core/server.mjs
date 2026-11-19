@@ -14,7 +14,8 @@ const TYPES = {
   ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp",
   ".woff2": "font/woff2", ".mp4": "video/mp4", ".map": "application/json", ".mp3": "audio/mpeg", ".wav": "audio/wav",
   ".m4a": "audio/mp4", ".md": "text/markdown; charset=utf-8", ".gif": "image/gif", ".webm": "video/webm", ".mov": "video/quicktime",
-  ".ogg": "audio/ogg",
+  ".ogg": "audio/ogg", ".hdr": "application/octet-stream", ".exr": "application/octet-stream",
+  ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".bin": "application/octet-stream", ".ktx2": "image/ktx2",
 };
 
 // URL prefix -> folder on disk
@@ -26,6 +27,10 @@ const MOUNTS = [
   // Your own move library and notes, kept out of the repo (gitignored): load /recipes/moves.js after core/moves.js
   ["/recipes/", path.join(ROOT, "recipes")],
   ["/vendor/gsap/", path.join(ROOT, "node_modules", "gsap", "dist")],
+  // three.js (build + examples/jsm addons) for WebGL scenes: map it with an importmap, drive it from MS.three (core/three.mjs)
+  ["/vendor/three/", path.join(ROOT, "node_modules", "three")],
+  // 3D asset library (GLB + meta + previews, local): MS.asset / core/three.mjs loads /assets3d/<kit>/<name>/<name>.glb
+  ["/assets3d/", process.env.MS_ASSETS3D || path.join(ROOT, "assets3d")],
 ];
 
 export function listScenes() {

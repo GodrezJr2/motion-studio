@@ -1,0 +1,23 @@
+{
+  "1":  { "class_type": "UnetLoaderGGUF", "inputs": { "unet_name": "flux1-schnell-Q4_K_S.gguf" } },
+  "2":  { "class_type": "DualCLIPLoader", "inputs": { "clip_name1": "clip_l.safetensors", "clip_name2": "t5xxl_fp8_e4m3fn.safetensors", "type": "flux" } },
+  "3":  { "class_type": "VAELoader", "inputs": { "vae_name": "ae.safetensors" } },
+  "4":  { "class_type": "CLIPTextEncode", "inputs": { "text": "$prompt", "clip": ["2", 0] } },
+  "30": { "class_type": "LoadImage", "inputs": { "image": "$image" } },
+  "40": { "class_type": "SolidMask", "inputs": { "value": 0.0, "width": "$w", "height": "$h" } },
+  "41": { "class_type": "SolidMask", "inputs": { "value": 1.0, "width": "$fw", "height": "$fh" } },
+  "42": { "class_type": "MaskComposite", "inputs": { "destination": ["40", 0], "source": ["41", 0], "x": "$fx", "y": "$fy", "operation": "add" } },
+  "43": { "class_type": "MaskToImage", "inputs": { "mask": ["42", 0] } },
+  "44": { "class_type": "ImageBlur", "inputs": { "image": ["43", 0], "blur_radius": 31, "sigma": 10.0 } },
+  "45": { "class_type": "ImageToMask", "inputs": { "image": ["44", 0], "channel": "red" } },
+  "23": { "class_type": "VAEEncode", "inputs": { "pixels": ["30", 0], "vae": ["3", 0] } },
+  "46": { "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["23", 0], "mask": ["45", 0] } },
+  "24": { "class_type": "KSampler", "inputs": { "model": ["1", 0], "seed": "$seed", "steps": "$steps2", "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["4", 0], "negative": ["4", 0], "latent_image": ["46", 0], "denoise": "$denoise" } },
+  "25": { "class_type": "VAEDecodeTiled", "inputs": { "samples": ["24", 0], "vae": ["3", 0], "tile_size": 1024, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8 } },
+  "47": { "class_type": "ImageCompositeMasked", "inputs": { "destination": ["30", 0], "source": ["25", 0], "x": 0, "y": 0, "resize_source": false, "mask": ["45", 0] } },
+  "8":  { "class_type": "ImageScale", "inputs": { "image": ["47", 0], "upscale_method": "lanczos", "width": "$w", "height": "$h", "crop": "center" } },
+  "9":  { "class_type": "SaveImage", "inputs": { "images": ["8", 0], "filename_prefix": "$prefix" } },
+  "10": { "class_type": "DownloadAndLoadDepthAnythingV2Model", "inputs": { "model": "depth_anything_v2_vits_fp32.safetensors", "precision": "fp32" } },
+  "11": { "class_type": "DepthAnything_V2", "inputs": { "da_model": ["10", 0], "images": ["8", 0] } },
+  "12": { "class_type": "SaveImage", "inputs": { "images": ["11", 0], "filename_prefix": "$prefix_depth" } }
+}

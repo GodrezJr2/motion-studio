@@ -395,6 +395,184 @@
     const go = () => fn();
     document.fonts && document.fonts.ready ? document.fonts.ready.then(go) : go();
   };
+  // ---------- Plate stage: generated stills (ms plates) on one WebGL2 canvas ----------
+  // Each plate is plates/<name>.png (+ .depth.png, + .json { rect } when it was cut from a parent: crop/from in
+  // plates.json). A layer is a camera on a plate, or on a chain of registered plates (["city", "block"]): the camera
+  // lives in the root plate's uv, children draw on top where they sit and fade in as they out-resolve the parent,
+  // so a zoom through the chain has no seam. Depth gives a 2.5D dolly (near pixels grow faster) and parallax.
+  //
+  //   const stage = await MS.plateStage("#plates", ["city", "block", "street"], { grain: 0.03 });
+  //   const map = stage.layer(["city", "block"], { ...stage.frame("block"), alpha: 1 });
+  //   tl.add(MS.moves.zoomChain(map, stage.frame("block"), stage.frame("city"), { duration: 1.2 }), 2);
+  //   stage.attach(tl);                      // one draw per timeline render: seek-exact for scrub, lint, render
+  //
+  // Layer props (all tweenable): x, y (centre, root uv 0..1), zoom (1 = cover the frame), alpha, dolly (depth zoom:
+  // 0.3 = near pixels 30% bigger), parX, parY (uv shift of near pixels), focus (depth that stays put, 0..1), tilt
+  // (ground-plane pitch: the top recedes), exp (exposure), sat (saturation).
+  MS.plateStage = async (canvas, names, { dir = "plates", grain = 0.025, depthBlur = 6 } = {}) => {
+    canvas = $(canvas);
+    const [W, H] = frame();
+    canvas.width = W; canvas.height = H;
+    const gl = canvas.getContext("webgl2", { premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false });
+    if (!gl) throw new Error("plateStage: no WebGL2");
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+      in vec2 a; out vec2 p; void main() { p = a * .5 + .5; p.y = 1. - p.y; gl_Position = vec4(a, 0, 1); }`));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+      precision highp float; in vec2 p; out vec4 o;
+      uniform sampler2D img, dep; uniform vec2 C, V, P; uniform float A, D, F, T, E, S, G, K, hasDep, t;
+      void main() {
+        vec2 q = p - .5; q /= max(.05, 1. + T * q.y);
+        vec2 uv = C + q * V;
+        if (hasDep > .5) for (int i = 0; i < 3; i++) {
+          float d = texture(dep, uv).r - F;
+          uv = C + q * V / max(.2, 1. + D * d) - P * d;
+        }
+        vec3 c = texture(img, clamp(uv, .0005, .9995)).rgb * E;
+        c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, S);
+        float n = fract(sin(dot(floor(p * vec2(${W}., ${H}.)) + fract(t * 7.31) * 913., vec2(12.9898, 78.233))) * 43758.5453);
+        c += (n - .5) * G;
+        float a = A;
+        if (K > 0.) { vec2 e = min(uv, 1. - uv); a *= smoothstep(0., K, min(e.x, e.y)); }
+        o = vec4(c * a, a);
+      }`));
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, "a"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const U = {}; for (const k of ["img", "dep", "C", "V", "P", "A", "D", "F", "T", "E", "S", "G", "K", "hasDep", "t"]) U[k] = gl.getUniformLocation(prog, k);
+    gl.uniform1i(U.img, 0); gl.uniform1i(U.dep, 1);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const load = src => new Promise((res, rej) => { const im = new Image(); im.onload = () => im.decode().then(() => res(im), () => res(im)); im.onerror = () => rej(new Error("plateStage: cannot load " + src)); im.src = src; });
+    const texture = (src, blur) => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      let from = src;
+      if (blur) { const c = document.createElement("canvas"); c.width = src.width; c.height = src.height;
+        const x = c.getContext("2d"); x.filter = `blur(${blur}px)`; x.drawImage(src, 0, 0); from = c; }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, from);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, w, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    const plates = {};
+    await Promise.all(names.map(async n => {
+      const base = `${dir}/${n}`;
+      const [im, dm, meta] = await Promise.all([load(base + ".png"), load(base + ".depth.png").catch(() => null),
+        fetch(base + ".json").then(r => r.ok ? r.json() : {}).catch(() => ({}))]);
+      plates[n] = { w: im.width, h: im.height, img: texture(im), dep: dm && texture(dm, depthBlur), rect: meta.rect || null, from: meta.from || null };
+    }));
+
+    // view size in a plate's uv for zoom 1 = cover
+    const cover = pl => { const pa = pl.w / pl.h, fa = W / H; return pa > fa ? [fa / pa, 1] : [1, pa / fa]; };
+    // rect of plate `name` inside the chain's root, composed through its parents
+    const rootRect = (chain, name) => {
+      let r = [0, 0, 1, 1];
+      for (const n of chain.slice(1, chain.indexOf(name) + 1)) {
+        const [x, y, w, h] = plates[n].rect || [0, 0, 1, 1];
+        r = [r[0] + x * r[2], r[1] + y * r[3], w * r[2], h * r[3]];
+      }
+      return r;
+    };
+    const layers = [];
+    const stage = {
+      plates, canvas, gl, t: 0,
+      layer(chain, props = {}) {
+        chain = [].concat(chain);
+        const L = { chain, x: .5, y: .5, zoom: 1, alpha: 1, dolly: 0, parX: 0, parY: 0, focus: .5, tilt: 0, exp: 1, sat: 1, ...props };
+        // lz = log(zoom): tween it for zooms that feel even across a big range
+        Object.defineProperty(L, "lz", { get: () => Math.log(L.zoom), set: v => { L.zoom = Math.exp(v); }, enumerable: false });
+        layers.push(L); return L;
+      },
+      // the camera pose (x, y, zoom) that exactly frames a child plate of the chain (or a point of the root)
+      frame(name, chain) {
+        chain = chain || Object.keys(plates).filter(n => n === name || isAncestor(n, name)).sort((a, b) => depthOf(a) - depthOf(b));
+        const r = rootRect(chain, name);
+        return { x: r[0] + r[2] / 2, y: r[1] + r[3] / 2, zoom: 1 / r[2] };
+      },
+      // where a point of a plate (uv) lands on screen (px) for a layer, ignoring depth: pins, rings, labels
+      project(L, name, u, v) {
+        const root = plates[L.chain[0]], r = rootRect(L.chain, name || L.chain[0]);
+        const [cw, ch] = cover(root), ux = r[0] + u * r[2], uy = r[1] + v * r[3];
+        let qx = (ux - L.x) / (cw / L.zoom), qy = (uy - L.y) / (ch / L.zoom);
+        // invert the tilt: q = q0 / (1 + T q0.y)  =>  q0.y = qy / (1 - T qy)
+        const den = 1 - L.tilt * qy, q0y = qy / den, q0x = qx * (1 + L.tilt * q0y);
+        return [(q0x + .5) * W, (q0y + .5) * H];
+      },
+      draw() {
+        gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(U.t, stage.t); gl.uniform1f(U.G, grain);
+        for (const L of layers) {
+          if (L.alpha <= 0.001) continue;
+          const root = plates[L.chain[0]], [cw, ch] = cover(root);
+          const V = [cw / L.zoom, ch / L.zoom];
+          L.chain.forEach((n, i) => {
+            const pl = plates[n], r = rootRect(L.chain, n);
+            const v = [V[0] / r[2], V[1] / r[3]];
+            // a child fades in as the view shrinks from 1.6x to 1.05x its width (it out-resolves its parent there)
+            const fade = i === 0 ? 1 : Math.min(1, Math.max(0, (1.6 - v[0]) / 0.55));
+            const a = L.alpha * (fade * fade * (3 - 2 * fade));
+            if (a <= 0.001) return;
+            gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pl.img);
+            gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, pl.dep || pl.img);
+            gl.uniform2f(U.C, (L.x - r[0]) / r[2], (L.y - r[1]) / r[3]);
+            gl.uniform2f(U.V, v[0], v[1]);
+            gl.uniform2f(U.P, L.parX / r[2], L.parY / r[3]);
+            gl.uniform1f(U.A, a); gl.uniform1f(U.D, L.dolly); gl.uniform1f(U.F, L.focus); gl.uniform1f(U.T, L.tilt);
+            gl.uniform1f(U.E, L.exp); gl.uniform1f(U.S, L.sat); gl.uniform1f(U.K, i === 0 ? 0 : 0.04);
+            gl.uniform1f(U.hasDep, pl.dep ? 1 : 0);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          });
+        }
+      },
+      // draw on every render of the scene timeline (and once now); keeps any onUpdate the scene set
+      attach(tl) {
+        const prev = tl.eventCallback("onUpdate");
+        tl.eventCallback("onUpdate", function () { stage.t = tl.time(); stage.draw(); prev && prev.apply(this, arguments); });
+        stage.draw();
+        return stage;
+      },
+    };
+    const isAncestor = (a, n) => { for (let p = plates[n]; p && p.from; p = plates[p.from]) if (p.from === a) return true; return false; };
+    const depthOf = n => { let d = 0; for (let p = plates[n]; p && p.from; p = plates[p.from]) d++; return d; };
+    return stage;
+  };
+
+  // Camera move through a plate chain to a pose ({ x, y, zoom, tilt?, ... }, e.g. stage.frame("block")). Zoom is
+  // tweened in log space, so a 1x -> 8x push has an even sense of speed instead of rushing at the start.
+  // The centre follows the zoom about the one point both poses agree on (the fixed point of the two framings), so
+  // every point of the plate travels on a straight, monotonic screen path: pins riding the plate never swing back.
+  // Both poses are explicit (seek-safe: nothing is read from the layer while playing).
+  moves.zoomChain = (layer, from, to, { duration = 1.2, ease = "ms.cam", id } = {}) => {
+    const A = { x: layer.x, y: layer.y, zoom: layer.zoom, ...from }, B = { x: A.x, y: A.y, zoom: A.zoom, ...to };
+    const rest = Object.keys(B).filter(k => !["x", "y", "zoom"].includes(k) && typeof B[k] === "number");
+    for (const k of rest) if (!(k in A)) A[k] = layer[k];
+    const dz = B.zoom - A.zoom, fixed = Math.abs(dz) > 1e-4 &&
+      [(B.x * B.zoom - A.x * A.zoom) / dz, (B.y * B.zoom - A.y * A.zoom) / dz];
+    const p = { k: 0 };
+    const apply = () => {
+      const k = p.k, z = Math.exp(Math.log(A.zoom) + (Math.log(B.zoom) - Math.log(A.zoom)) * k);
+      layer.zoom = z;
+      if (fixed) { layer.x = fixed[0] - (fixed[0] - A.x) * A.zoom / z; layer.y = fixed[1] - (fixed[1] - A.y) * A.zoom / z; }
+      else { layer.x = A.x + (B.x - A.x) * k; layer.y = A.y + (B.y - A.y) * k; }
+      for (const r of rest) layer[r] = A[r] + (B[r] - A[r]) * k;
+    };
+    return tl().fromTo(p, { k: 0 }, { k: 1, duration, ease, id, immediateRender: false, onUpdate: apply });
+  };
+
+  // 2.5D dolly on a depth plate: push in while near pixels grow faster than far ones, with a sideways drift for
+  // parallax. A still becomes a camera move (lanes, tables and poles slide past each other).
+  // `from` is the layer's pose at the start (defaults to its props when the move is built).
+  moves.depthDolly = (layer, { from = {}, push = 1.3, dolly = 0.35, drift = [0.01, 0], duration = 3, ease = "ms.smooth", id } = {}) => {
+    const f = { zoom: layer.zoom, dolly: layer.dolly, parX: layer.parX, parY: layer.parY, ...from };
+    return tl().fromTo(layer, { lz: Math.log(f.zoom), dolly: f.dolly, parX: f.parX, parY: f.parY },
+      { lz: Math.log(f.zoom * push), dolly: f.dolly + dolly, parX: f.parX + drift[0], parY: f.parY + drift[1], duration, ease, id, immediateRender: false });
+  };
+
   MS.split = split;
   MS.rand = rand;
   MS.centre = centre;

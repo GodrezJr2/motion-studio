@@ -61,12 +61,19 @@ export function lint(sample, tweens = [], gaps = null, { tokens = {}, info = {} 
   if (demo.size) add("info", "demo", `${demo.size} elements`, 0, sample.duration,
     `not judged, bad on purpose: ${[...demo].join(", ")}`, "Only for a deliberate before; everything else is judged.");
 
+  // data-ms-role="tracked": UI pinned to a moving 3D point (a map pin, an AR label). Its position is the camera's
+  // motion, already judged on the world; only its own size and opacity are judged here.
+  const pinned = new Set(names.filter((_, e) => roles[e] === "tracked"));
+  if (pinned.size) add("info", "tracked", `${pinned.size} elements`, 0, sample.duration,
+    `position follows the 3D camera, x/y not judged: ${[...pinned].join(", ")}`, "Only for UI anchored to a projected 3D point.");
+
   names.forEach((name, e) => {
     if (demo.has(name)) return;
     const series = ch => frames.map(f => f[e][CH[ch]]);
     const report = { name, moves: [] };
 
     for (const ch of ["x", "y", "w", "opacity", "rotation"]) {
+      if (pinned.has(name) && (ch === "x" || ch === "y")) continue;
       const v = series(ch);
       for (const [a, b] of segmentsOf(v, EPS[ch])) {
         const vel = [];
@@ -133,6 +140,9 @@ export function lint(sample, tweens = [], gaps = null, { tokens = {}, info = {} 
         const jk = vel.map((_, i) => i >= 2 && i < vel.length - 1 ? Math.abs(vel[i + 1] - 2 * vel[i] + vel[i - 1]) / peak : 0);
         let worst = 0, at = 0;
         for (let i = 2; i < vel.length - 1; i++) {
+          // a kink nobody sees (the element is invisible on that frame: an exit already faded, a from-state set
+          // while hidden) is not judged: opacity is what the viewer sees
+          if (frames[a + i][e][4] < 0.05 || frames[a + i + 1][e][4] < 0.05) continue;
           const around = Math.max(jk[i - 2] || 0, jk[i + 2] || 0);
           if (jk[i] > worst && jk[i] > 2 * around) { worst = jk[i]; at = a + i; }
         }

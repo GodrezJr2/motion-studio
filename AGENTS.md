@@ -154,7 +154,7 @@ the note is addressed; if you disagree or need their eye, reply without `--resol
 | same-speed / ease-soup / off-token (info) | one tempo / too many eases / eases outside MOTION.md | vary duration by distance, stick to ms.* |
 
 Motion that is bad on purpose (the "before" of a before/after) gets `data-ms-role="demo"`: lint lists it once and does
-not judge its curves. Jerk is judged only on moves of 0.4 s or longer: a short fade peaks sharply by design. Opacity is what the viewer
+not judge its curves. UI pinned to a moving 3D point gets `data-ms-role="tracked"` (x/y not judged). Jerk is judged only on moves of 0.4 s or longer: a short fade peaks sharply by design. Opacity is what the viewer
 sees (ancestors multiply, visibility:hidden is 0), so a move that ends as its shot fades out is a cut, not a hard stop.
 
 Lint is a floor, not taste. A 100 can still be dull; the sheet's curves show rhythm (overlap, stagger, settle).
@@ -209,6 +209,44 @@ stops a run (POST `/stop`) and shows the critic ledger: scores, open items (clic
 Without any of these, an agent in an interactive session can still do the whole loop by hand: `ms critic <scene>`
 writes the packet, a fresh session judges it, `ms critic <scene> --record answer.md` files the verdict.
 
+## 3D assets
+
+Real 3D you can move and reuse, in Blender and live in a scene. Library `assets3d/` (local, gitignored: CC0 downloads,
+generated textures, GLBs); code in `blender/` (`ms3d.py` helpers, `kits/<kit>.py` builders, `build_kit.py`).
+
+```
+node bin/ms.mjs assets                          # list: id, kind, dims, tris, GLB size
+node bin/ms.mjs assets build tokyo-street [--only lantern,awning]   # Blender -> <kit>/<name>/{.blend, .glb, preview.png, meta.json}, index, sheet.png
+```
+
+Asset convention: Z up, metres, pivot centre-bottom-front, front faces -Y (glTF +Z); meta.json says the pivot per kind.
+Floor modules are 4.0 m wide (ground 3.0 m, floors 2.8 m, then a roof cap). Each `.blend` marks its collection as a
+Blender Asset (add `assets3d/` as an Asset Library). GLBs: one mesh per asset, Draco, WebP, lights as KHR_lights_punctual
+in COMPAT units (SPEC units are 683x too bright in three.js). Textures are baked UV maps (numpy), never procedural
+nodes, so the GLB matches the .blend.
+
+Live in a scene (`scenes/asset-demo`): an importmap for `three` / `three/addons/`, then `<script type="module"
+src="/core/three.mjs">` and a module scene.js:
+
+```js
+const w = await MS.three("#gl", { width: 1080, height: 1920, bloom: 0.55, fog: 0.04, sky: [[0, "#3a2030"], [1, "#05070d"]] });
+await w.street(await (await fetch("street.json")).json());      // layout JSON: modules per side, items, poles
+const cam = await w.asset("tokyo-street/film-camera", { at: [0.85, 2.95, 0.72], rot: -30 });
+tl.to(w.cam, { x, y, z, tx, ty, tz, lens: 50, duration: 3 });   // or w.path([...]).at(u) for an arc-length dolly
+w.attach(tl);                                                    // draws on every update AND every MS.seek
+```
+
+All positions are Blender coordinates (`w.v()` converts). Nothing may animate outside the timeline (no mixers, no rAF).
+
+A city (`scenes/locate-tokyo-3d/city.json`): `w.city({ kit, base, streets: [...], items })`, each street with
+`origin: [x, y]`, `rot` (deg), `count` modules, `left`/`right` lists (a module object, `null` for a gap, `"gen"` for a
+seeded pick from `gen: { seed, ground[], floors[], min, max, tints[] }`), `skip` indices, `depth` (block depth: mass
+boxes with lit windows behind the rooms, roof decks and seeded roof clutter), `lights: 0` (drops GLB lights: in
+three's forward renderer every light costs every pixel, keep them on the hero street), and `ground: { from, to, tile,
+tiles: { centreY: asset }, skip: [[a, b]] }`. A module or item takes `tint` (a cached multiplied material).
+UI pinned to a projected 3D point (map pins, AR labels) gets `data-ms-role="tracked"`: lint then judges only its size
+and opacity, since its position is the camera's motion.
+
 ## HyperFrames
 
 `node bin/ms.mjs import <composition.html|dir> [--id x]` copies a HyperFrames composition into `scenes/<id>`, swaps its
@@ -261,6 +299,43 @@ into core/moves.js. Fill the front matter of every study, or the playbook cannot
 
 Pull refs before building a new piece and look at the images: they set the bar for detail and finish, they are not
 layouts to copy. Needs MC_URL + MC_TOKEN or `~/.memory-core.json`.
+
+## Plates (local image gen)
+
+Still plates and depth maps from a local ComfyUI (no paid API). Setup and what was tested: NOTES.md "Plates".
+
+```
+node bin/ms.mjs comfy start                    # ComfyUI on 127.0.0.1:8188 (D:\tools\ComfyUI); `comfy status` checks it
+node bin/ms.mjs plates <scene> [--only name] [--force]   # scenes/<scene>/plates.json -> plates/<name>.png (+ .depth.png)
+```
+
+`plates.json` is `[{ name, prompt, w, h, seed, depth?: true, steps?: 4 }]`. Stills are cached by a hash of the inputs
+(`.ms/plates-cache.json`), so an unchanged plate is not regenerated. Load a plate in a scene the same way as the Blender
+shots: a canvas from `plates/<name>.png`. Video frames, when made, go to `plates/<name>/####.jpg`.
+Graph: `core/comfy/flux-still.json` (FLUX.1-schnell GGUF Q4 + Depth Anything V2 Small). Fails with a clear message when
+ComfyUI is down. Each plate prints its time and peak VRAM.
+
+Detail and zoom chains (`core/comfy/flux-hires.json`, `flux-img2img.json`, `flux-fix.json`):
+
+- `upscale: true`: generate at about 1 MP (`gen: [w, h]` to set it), RealESRGAN_x4plus (BSD-3; `MS_UPSCALER`; not
+  4x-UltraSharp, which is non-commercial), lanczos to `w x h`, then a FLUX detail pass at `denoise` 0.3. About 90-105 s
+  and 6.9 GB peak VRAM for 1296x2304-1440x2560 on the 4060.
+- `from: "<parent>", crop: [cx, cy, zoom]`: a child plate cut from its parent (centre in 0-1, zoom = how much
+  closer), upscaled and re-detailed by img2img (`denoise` 0.45 default). It registers near pixel-exact with the
+  parent, so a zoom through both has no seam; `plates/<name>.json` records its rect in the parent. About 48 s.
+- `fix: [{ rect: [x, y, w, h], prompt, denoise? }]`: masked repaint (feathered) of that rect, for brand marks and
+  garbled text. img2img can sharpen a vague parent logo into a real trademark: look at every derived plate.
+- Top-down maps: "satellite orthophoto, nadir view looking straight down ... no perspective, no horizon".
+
+Draw them with `MS.plateStage(canvas, names)` (core/moves.js, WebGL2, awaited before `MS.build`): `stage.layer(chain,
+{ x, y, zoom, alpha, dolly, parX, parY, tilt, exp, sat })` is one camera over a parent-to-child chain (children fade in
+as the zoom needs their pixels; depth from `.depth.png` drives dolly and parallax), `stage.frame(name)` is the pose
+that frames a child, `stage.project(layer, name, u, v)` pins DOM UI to a plate point, `stage.attach(tl)` draws on
+every seek. Moves: `MS.moves.zoomChain(layer, from, to)` (log zoom about the fixed point, so pinned UI never swings
+back) and `MS.moves.depthDolly(layer, { push, dolly })`. Wan 2.2 video: not wired (see NOTES.md).
+Image to 3D: use the existing Hunyuan3D-2 turbo at `D:\Llm Studio\Hunyuan3D` (gen.py, image to GLB,
+about 57 s, 5.9 GB VRAM), not Modly. Optional non-local fallback for reference renders: nano-banana (Gemini image) via
+Jay's 9router, not wired.
 
 ## Sound
 

@@ -2,6 +2,9 @@
 // ms: the AI's hands and eyes on a scene.
 //
 //   ms list                         scenes
+//   ms assets [list] | build <kit> [--only a,b] | index | sheet <kit>   3D asset library (assets3d/): Blender -> .blend + GLB + preview
+//   ms plates <scene> [--only name] [--force]   stills (+ depth) from scenes/<scene>/plates.json via local ComfyUI
+//   ms comfy start | status         the local ComfyUI server on 127.0.0.1:8188
 //   ms new <id> [--format 16:9|9:16|1:1|4:5|web] [--kind ad|film|web] [--title "..."]   scene skeleton + brief.md
 //   ms new <id> --template <name> [--fill content.json]   a scene from a saved template, its slots filled
 //   ms template list | save <scene> <name> [--about "..."] | slots <scene|template>   reusable pieces (recipes/templates)
@@ -64,6 +67,7 @@ import { pick } from "../core/agents.mjs";
 import { study, compare } from "../core/study.mjs";
 import { beat } from "../core/beat.mjs";
 import { playbook, lookup } from "../core/playbook.mjs";
+import { runPlates, startComfy, serverUp, startHint } from "../core/plates.mjs";
 
 const str = v => typeof v === "string" ? v : undefined; // a bare --flag parses as true
 
@@ -110,6 +114,35 @@ function printSlots(s) {
 
 async function main() {
   switch (cmd) {
+    case "plates": {
+      const plates = await runPlates(need(scene), { only: str(flags.only), force: !!flags.force });
+      for (const p of plates) console.log(`${p.status.padEnd(7)} ${p.name}${p.ms ? `  ${(p.ms / 1000).toFixed(1)}s` : ""}${p.vramGB ? `  peak VRAM ${p.vramGB} GB` : ""}  ${p.files.map(rel).join("  ")}`);
+      break;
+    }
+    case "comfy": {
+      if (scene !== "start" && scene !== "status") throw new Error("usage: ms comfy start | ms comfy status");
+      if (scene === "status") { console.log((await serverUp()) ? "ComfyUI up at http://127.0.0.1:8188" : startHint()); break; }
+      const r = await startComfy();
+      console.log(r.already ? "ComfyUI already up at http://127.0.0.1:8188" : `ComfyUI started (pid ${r.pid}) at http://127.0.0.1:8188`);
+      break;
+    }
+    case "assets": {
+      const A = await import("../core/assets.mjs");
+      const sub = scene || "list";
+      if (sub === "build") {
+        const kit = rest[0]; if (!kit) throw new Error("usage: ms assets build <kit> [--only a,b] [--no-preview] [--samples 48]");
+        await A.buildKit(kit, { only: str(flags.only), noPreview: !!flags["no-preview"], samples: flags.samples });
+      }
+      if (sub === "build" || sub === "index") {
+        const all = A.writeIndex(); console.log(`${rel(path.join(A.LIB, "index.json"))}  ${all.length} assets`);
+        for (const k of new Set(all.map(a => a.kit))) if (sub === "index" || k === rest[0]) console.log(rel(await A.kitSheet(k)));
+        break;
+      }
+      if (sub === "sheet") { console.log(rel(await A.kitSheet(rest[0] || "tokyo-street"))); break; }
+      for (const a of A.listAssets())
+        console.log(`${a.id.padEnd(34)} ${a.kind.padEnd(11)} ${a.dims_m.map(v => v.toFixed(2)).join("x").padEnd(17)} ${String(a.tris).padStart(7)} tris ${String(Math.round(a.glb_bytes / 1024)).padStart(5)} KB`);
+      break;
+    }
     case "list": {
       for (const s of listScenes()) console.log(`${s.id.padEnd(24)} ${s.title}  (${readNotes(s.id).filter(n => n.status === "open").length} open notes)`);
       break;

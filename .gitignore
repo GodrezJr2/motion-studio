@@ -18,3 +18,7 @@ media/
 recipes/
 sounds/bank/
 sounds/launch/
+
+# 3D asset library: CC0 downloads, generated textures, GLBs and .blend files stay local (code lives in blender/)
+assets3d/
+__pycache__/

@@ -26,6 +26,7 @@
     "acorn": "^8.19.0",
     "gsap": "^3.12.5",
     "playwright": "^1.48.2",
+    "three": "^0.170.0",
     "yaml": "^2.5.1"
   },
   "repository": {
