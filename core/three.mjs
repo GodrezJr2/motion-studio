@@ -21,6 +21,9 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const LIB = "/assets3d/";
 const ENVS = { dusk: LIB + "_src/polyhaven/modern_evening_street_2k.hdr" };
@@ -43,13 +46,21 @@ export async function three(canvas, o = {}) {
   const W = o.width || canvas.clientWidth || 1080, H = o.height || canvas.clientHeight || 1920;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(o.pixelRatio || 1); renderer.setSize(W, H, false);
-  renderer.toneMapping = THREE.AgXToneMapping; renderer.toneMappingExposure = o.exposure ?? 1;
+  // AgX for night/cinematic scenes; "neutral" (Khronos PBR Neutral) keeps white and brand colours true for
+  // product shots on a light ground
+  renderer.toneMapping = o.toneMapping === "neutral" ? THREE.NeutralToneMapping : THREE.AgXToneMapping; renderer.toneMappingExposure = o.exposure ?? 1;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   if (o.shadows !== false) { renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; }
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(o.background || "#0b0f1a");
   if (o.fog) scene.fog = new THREE.FogExp2(o.fogColor || scene.background, o.fog);
-  if (o.env !== false) {
+  if (o.env === "studio") {
+    // product-shot light: three's RoomEnvironment (softbox room), no download. Bright, neutral reflections on
+    // glass, aluminium and plastic.
+    const pm = new THREE.PMREMGenerator(renderer);
+    scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
+    scene.environmentIntensity = o.envIntensity ?? 1;
+  } else if (o.env !== false) {
     const tex = await new RGBELoader().loadAsync(ENVS[o.env || "dusk"] || o.env);
     tex.mapping = THREE.EquirectangularReflectionMapping;
     const pm = new THREE.PMREMGenerator(renderer);
@@ -60,13 +71,21 @@ export async function three(canvas, o = {}) {
   const camera = new THREE.PerspectiveCamera(40, W / H, 0.03, 400);
   // the tweenable camera: position x/y/z, target tx/ty/tz (Blender coords), lens in mm (36 mm sensor, AUTO fit like
   // Blender), roll in degrees
-  const cam = { x: 0, y: -8, z: 1.6, tx: 0, ty: 0, tz: 1.4, lens: 35, roll: 0, ...(o.cam || {}) };
+  // Natural camera (Jay, 2 Dec 2026: "kamera jangan kaku"): shake = handheld amplitude in metres (0.003-0.01 for a
+  // product shot), drift = slow breathing of the operator (same units, lower frequency), both a pure function of the
+  // timeline time (seeded sum of sines), so scrub, lint and render agree. focus = metres to the focal plane (0 = the
+  // target distance), aperture = blur strength for DOF (o.dof on), 0 keeps everything sharp.
+  const cam = { x: 0, y: -8, z: 1.6, tx: 0, ty: 0, tz: 1.4, lens: 35, roll: 0, shake: 0, drift: 0, focus: 0, aperture: 0, ...(o.cam || {}) };
+  const hh = handheld(o.seed || 7);
   const composer = new EffectComposer(renderer);
   composer.setPixelRatio(o.pixelRatio || 1); composer.setSize(W, H);
   composer.addPass(new RenderPass(scene, camera));
   let bloom = null;
   if (o.bloom) { bloom = new UnrealBloomPass(new THREE.Vector2(W, H), o.bloom, o.bloomRadius ?? 0.55, o.bloomThreshold ?? 0.9); composer.addPass(bloom); }
+  let bokeh = null;
+  if (o.dof) { bokeh = new BokehPass(scene, camera, { focus: 1, aperture: 0, maxblur: o.maxblur ?? 0.012 }); composer.addPass(bokeh); }
   composer.addPass(new OutputPass());
+  if (o.smaa !== false && o.dof) composer.addPass(new SMAAPass(W, H));   // the composer's targets drop MSAA
 
   const world = {
     THREE, scene, camera, renderer, composer, bloom, cam, v, t: 0,
@@ -140,14 +159,29 @@ export async function three(canvas, o = {}) {
       scene.add(l); return l;
     },
     render() {
-      camera.position.copy(v(cam.x, cam.y, cam.z));
-      camera.up.set(0, 1, 0); camera.lookAt(v(cam.tx, cam.ty, cam.tz));
-      if (cam.roll) camera.rotateZ(cam.roll * Math.PI / 180);
+      const n = hh(world.t, cam.shake, cam.drift);
+      camera.position.copy(v(cam.x + n[0], cam.y + n[1], cam.z + n[2]));
+      camera.up.set(0, 1, 0); camera.lookAt(v(cam.tx + n[3], cam.ty + n[4], cam.tz + n[5]));
+      if (cam.roll || n[6]) camera.rotateZ((cam.roll + n[6]) * Math.PI / 180);
+      if (bokeh) {
+        const d = cam.focus || Math.hypot(cam.x - cam.tx, cam.y - cam.ty, cam.z - cam.tz);
+        bokeh.uniforms.focus.value = d; bokeh.uniforms.aperture.value = cam.aperture;
+        bokeh.enabled = cam.aperture > 0;
+      }
       const aspect = W / H, half = 18 / cam.lens;          // AUTO sensor fit: 36 mm across the larger side
       camera.fov = 2 * Math.atan(aspect >= 1 ? half / aspect : half) * 180 / Math.PI;
       camera.updateProjectionMatrix();
       o.beforeRender && o.beforeRender(world);
       composer.render();
+    },
+    /** A colour that comes out of the tone mapper as `css` (for a flat background that must match DOM cards): solves
+     *  PBR Neutral (or passes through for AgX, which has no clean inverse) by fixed-point iteration. */
+    flat(css) {
+      const target = new THREE.Color(css), out = target.clone();
+      if (renderer.toneMapping !== THREE.NeutralToneMapping) return out;
+      const e = renderer.toneMappingExposure, f = c => neutral([c.r * e, c.g * e, c.b * e]);
+      for (let i = 0; i < 60; i++) { const y = f(out); out.r += target.r - y[0]; out.g += target.g - y[1]; out.b += target.b - y[2]; }
+      return out;
     },
     /** Draw on every timeline update and every seek (a seek to the current time fires no onUpdate). */
     attach(tl) {
@@ -160,6 +194,32 @@ export async function three(canvas, o = {}) {
     },
   };
   return world;
+}
+
+// Khronos PBR Neutral, as three's NeutralToneMapping (linear in, linear out)
+function neutral([r, g, b]) {
+  const x = Math.min(r, g, b), off = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  r -= off; g -= off; b -= off;
+  const peak = Math.max(r, g, b); if (peak < 0.76) return [r, g, b];
+  const d = 0.24, np = 1 - d * d / (peak + d - 0.76), s = np / peak; r *= s; g *= s; b *= s;
+  const k = 1 - 1 / (0.15 * (peak - np) + 1);
+  return [r + (np - r) * k, g + (np - g) * k, b + (np - b) * k];
+}
+
+// Handheld camera noise: per channel a seeded sum of three sines at incommensurate frequencies (no repeat, no
+// random state), position x/y/z, target x/y/z, roll (deg). shake ~ 1.3-3.1 Hz hand tremor, drift ~ 0.11-0.37 Hz
+// breathing. Target moves less than position so the subject stays framed while the frame lives.
+function handheld(seed) {
+  const r = rng(seed * 977 + 3), ch = Array.from({ length: 7 }, () => ({
+    f: [1.3 + r() * 0.6, 2.1 + r() * 0.7, 2.9 + r() * 0.2], g: [0.11 + r() * 0.06, 0.19 + r() * 0.08, 0.31 + r() * 0.06],
+    p: Array.from({ length: 6 }, () => r() * Math.PI * 2) }));
+  const w = [1, 1, 0.8, 0.35, 0.35, 0.3, 40];   // roll gets degrees per metre of shake
+  return (t, shake, drift) => ch.map((c, i) => {
+    if (!shake && !drift) return 0;
+    const s = (Math.sin(t * c.f[0] * 6.283 + c.p[0]) * 0.55 + Math.sin(t * c.f[1] * 6.283 + c.p[1]) * 0.3 + Math.sin(t * c.f[2] * 6.283 + c.p[2]) * 0.15) * shake;
+    const d = (Math.sin(t * c.g[0] * 6.283 + c.p[3]) * 0.6 + Math.sin(t * c.g[1] * 6.283 + c.p[4]) * 0.3 + Math.sin(t * c.g[2] * 6.283 + c.p[5]) * 0.1) * drift;
+    return (s + d) * w[i];
+  });
 }
 
 const wireMat = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.5 });

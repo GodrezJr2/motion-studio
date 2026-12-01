@@ -36,7 +36,7 @@ export const AGENTS = {
     bin: "codex",
     args: ({ role, model, effort, session, images }) => ["exec", ...(session ? ["resume", session] : []),
       "--json", "--skip-git-repo-check",
-      ...(role === "critic" ? ["--sandbox", "read-only"] : ["--full-auto"]),
+      ...(role === "critic" ? ["--sandbox", "read-only"] : ["--sandbox", "workspace-write"]),
       ...(model ? ["-m", model] : []), ...(effort ? ["-c", `model_reasoning_effort=${effort}`] : []),
       ...images.flatMap(f => ["-i", f]), "-"],
     event(ev, r, onEvent) {
