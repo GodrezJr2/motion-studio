@@ -20,6 +20,7 @@ eases:
   contact: [0.55, 0, 0.9, 0.55] # accelerating into an impact (arrives with speed)
   whip: [0.6, 0, 0.15, 1] # feature-to-feature whips, 0.4-0.5 s
   land: [0.3, 1.25, 0.5, 1] # a true landing only (about 6% overshoot), at most two per piece
+  carry: [0.1, 0.7, 0.5, 0.86] # shot-long arrival: fast in, still creeping when the cut comes (AE two-keyframe trick)
 
 # Durations in seconds. move = base + perPx * distance.
 paces:
@@ -113,6 +114,11 @@ Read this before writing any frame. The front matter is the machine part: lint f
 - **Order a stagger by importance**, not DOM order: the thing that carries the idea leads (or lands last as the
   punchline). Grids 4 f per column, 6 f per row; a whole UI group arrives within 0.5 s.
 - **A reading hold drifts** at 0.3-1 px per frame, it does not freeze; it may accelerate into the cut at the end.
+- **Span the shot (ads cut to music).** Measured on a pro After Effects ad (refs/study/jiwa-coffee-ad, optical flow):
+  after each arrival the motion decays fast but never reaches zero (floor about 0.5 px/frame at 320 px wide) until the
+  next cut; the only true stillness is the end card. Do it the AE way: one tween from the shot's first frame to (or
+  past) its cut on `ms.carry`, instead of a 0.5 s `ms.out` that parks the element. The next element enters while
+  the previous one is still moving (the phone rises while "to go out?" is still shrinking, then shoves it out).
 - **No dead time**: nothing still for more than 1.2 s mid-piece unless it is a chosen breath before the payoff.
 - **Films end mid-motion**: the last event to the last frame is 0.6-1.4 s.
 
