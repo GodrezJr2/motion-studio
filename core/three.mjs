@@ -71,8 +71,9 @@ export async function three(canvas, o = {}) {
   const camera = new THREE.PerspectiveCamera(40, W / H, 0.03, 400);
   // the tweenable camera: position x/y/z, target tx/ty/tz (Blender coords), lens in mm (36 mm sensor, AUTO fit like
   // Blender), roll in degrees
-  // Natural camera (Jay, 2 Dec 2026: "kamera jangan kaku"): shake = handheld amplitude in metres (0.003-0.01 for a
-  // product shot), drift = slow breathing of the operator (same units, lower frequency), both a pure function of the
+  // Natural camera (Jay, 2 Dec 2026: "kamera jangan kaku"): drift = slow breathing of the operator in metres
+  // (0.003-0.006 for a product shot); shake = 1.3-3.1 Hz hand tremor, which reads as "shaky" on sharp phones and UI
+  // (Jay, same day): keep it 0 for product ads, use it only for a documentary feel. Both are a pure function of the
   // timeline time (seeded sum of sines), so scrub, lint and render agree. focus = metres to the focal plane (0 = the
   // target distance), aperture = blur strength for DOF (o.dof on), 0 keeps everything sharp.
   const cam = { x: 0, y: -8, z: 1.6, tx: 0, ty: 0, tz: 1.4, lens: 35, roll: 0, shake: 0, drift: 0, focus: 0, aperture: 0, ...(o.cam || {}) };
